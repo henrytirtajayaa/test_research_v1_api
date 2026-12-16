@@ -14,6 +14,9 @@ from app.config import get_settings
 
 from app.agents.pseudocode_planner import run_pseudocode_graph_planner
 
+from app.multi_agent.models import PipelineConfig
+from app.multi_agent.pipeline import run_multi_agent_graph_planner
+
 import os
 print("GROQ_BASE_URL:", os.environ.get("GROQ_BASE_URL"))
 print("OPENAI_BASE_URL:", os.environ.get("OPENAI_BASE_URL"))
@@ -204,6 +207,23 @@ async def generate_graph_pseudocode(request: GraphRequest):
     }
     return {"job_id": job_id, "graph": spec, "tokens_used": tokens}
 
+
+@app.post("/generate-graph-multiagent", status_code=status.HTTP_200_OK, tags=["Generation"],
+          summary="Multi-agent pipeline (Methods 2, 3, 4)")
+async def generate_graph_multiagent(request: GraphRequest):
+    try:
+        config = PipelineConfig(max_retries=get_settings().max_retries)
+        spec, tokens = await run_multi_agent_graph_planner(request.text, config)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"LLM error: {e}")
+
+    job_id = str(uuid.uuid4())[:8]
+    _results[job_id] = {"type": "graph", "graph": spec, "tokens_used": tokens,
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "input_preview": request.text[:200]}
+    return {"job_id": job_id, "graph": spec, "tokens_used": tokens}
 
 # === Result retrieval ===
 
