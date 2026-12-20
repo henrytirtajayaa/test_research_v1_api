@@ -4,6 +4,8 @@
     Validity Rate = sum of validity / number of generations x 100
 
 The checks mirror the constraints written in the graph planner prompt (Method 1).
+Constraints that shape an invented graph (cycle, two routes, distinct weights, ...) apply only
+when data_source is "synthesized"; data taken from the input is never required to satisfy them.
 They run on the spec the planner returns, which `_validate` has already repaired
 (dangling edges dropped, missing weights defaulted to 1.0), so only constraints
 that can still fail after those repairs are included.
@@ -100,37 +102,46 @@ def _acyclic(spec, G):
 class Check:
     name: str
     run: Callable[[Spec, nx.Graph], bool]
+    # True: shapes an INVENTED graph (e.g. "needs a cycle"). It must not apply to data taken
+    # from the input, because that data cannot be changed to satisfy it.
+    synthesized_only: bool = False
 
 
-_MST = (Check("undirected", _undirected), Check("connected", _connected),
-        Check("has_cycle", _has_cycle), Check("distinct_weights", _distinct_weights))
+def _shaping(name: str, run: Callable[[Spec, nx.Graph], bool]) -> Check:
+    return Check(name, run, synthesized_only=True)
+
+
+_MST = (Check("undirected", _undirected), _shaping("connected", _connected),
+        _shaping("has_cycle", _has_cycle), _shaping("distinct_weights", _distinct_weights))
 
 CHECKS_BY_ALGORITHM: dict[str, tuple[Check, ...]] = {
     "dijkstra": (Check("non_negative_weights", _non_negative), Check("endpoints_set", _endpoints_set),
-                 Check("target_reachable", _target_reachable), Check("two_routes", _two_routes)),
+                 Check("target_reachable", _target_reachable), _shaping("two_routes", _two_routes)),
     "bellman_ford": (Check("directed", _directed), Check("endpoints_set", _endpoints_set),
                      Check("target_reachable", _target_reachable)),
-    "bfs": (Check("source_set", _source_set), Check("all_reachable", _all_reachable_from_source)),
-    "dfs": (Check("source_set", _source_set), Check("all_reachable", _all_reachable_from_source)),
+    "bfs": (Check("source_set", _source_set), _shaping("all_reachable", _all_reachable_from_source)),
+    "dfs": (Check("source_set", _source_set), _shaping("all_reachable", _all_reachable_from_source)),
     "kruskal": _MST,
     "prim": _MST,
     "mst_replacement": _MST,
-    "pagerank": (Check("directed", _directed), Check("node_with_two_incoming", _node_with_two_incoming),
-                 Check("no_isolated_nodes", _no_isolated_nodes)),
-    "community": (Check("undirected", _undirected), Check("two_communities", _two_communities)),
+    "pagerank": (Check("directed", _directed), _shaping("node_with_two_incoming", _node_with_two_incoming),
+                 _shaping("no_isolated_nodes", _no_isolated_nodes)),
+    "community": (Check("undirected", _undirected), _shaping("two_communities", _two_communities)),
     "topological": (Check("directed", _directed), Check("acyclic", _acyclic)),
     "floyd": (),
 }
 
 
-def _applicable_checks(spec: Spec) -> list[Check]:
-    algorithm = spec.get("algorithm", "none")
+def checks_for(algorithm: str, data_source: str | None) -> list[Check]:
+    """Checks that apply to an algorithm. Shaping checks apply only to synthesized graphs."""
     if algorithm == "none":
         return []
+    synthesized = data_source == "synthesized"
     checks = [Check("algorithm_executed", _executed), Check("graph_type_matches", _graph_type_matches)]
-    if spec.get("data_source") == "synthesized":
-        checks.append(Check("synthesized_size", _synthesized_size))
-    return checks + list(CHECKS_BY_ALGORITHM[algorithm])
+    if synthesized:
+        checks.append(_shaping("synthesized_size", _synthesized_size))
+    checks += CHECKS_BY_ALGORITHM[algorithm]
+    return [c for c in checks if synthesized or not c.synthesized_only]
 
 
 @dataclass(frozen=True)
@@ -149,7 +160,7 @@ class ValidityResult:
 
 
 def check_validity(spec: Spec) -> ValidityResult:
-    checks = _applicable_checks(spec)
+    checks = checks_for(spec.get("algorithm", "none"), spec.get("data_source"))
     if not checks:
         return ValidityResult()
     G = build_graph(spec)
