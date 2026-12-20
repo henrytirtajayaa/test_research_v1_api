@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     anthropic_model: str = "claude-sonnet-4-20250514"
 
+    max_retries: int = 3
+
 
 @lru_cache()
 def get_settings() -> Settings:
